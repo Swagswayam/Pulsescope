@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PulseScope</title>
+<style>
+  body{font:15px system-ui,sans-serif;margin:0 auto;max-width:1000px;padding:16px;color:#1d2420;background:#f6f7f6}
+  header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1{font-size:20px;margin:0;flex:1}
+  select,input,button{font:inherit;padding:6px 8px;border:1px solid #bbc4be;border-radius:6px;background:#fff}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin:16px 0}
+  .card{background:#fff;border:1px solid #dde3df;border-radius:10px;padding:12px}
+  canvas{width:100%;height:140px}h2{font-size:14px;margin:0 0 6px}.open{border-left:4px solid #c0392b}
+  .muted{color:#66706a}#status{color:#c0392b}
+</style>
+</head>
+<body>
+<header><h1>PulseScope</h1><select id="device"></select>
+<select id="range"><option value="15">15 minutes</option><option value="60">1 hour</option><option value="1440">24 hours</option></select>
+<input id="key" type="password" placeholder="Access key"></header>
+<p id="status"></p>
+<div class="grid" id="charts"></div>
+<h2>Incidents</h2><div id="incidents"></div>
+<script>
+const $ = id => document.getElementById(id);
+const METRICS = {cpu_pct:"CPU %", mem_pct:"Memory %", disk_pct:"Disk %", battery_pct:"Battery %"};
+$("key").value = sessionStorage.getItem("key") || "";
+$("key").onchange = () => { sessionStorage.setItem("key", $("key").value); refresh(); };
+$("device").onchange = $("range").onchange = () => refresh();
+
+async function api(path, options = {}) {
+  const r = await fetch(path, {...options, headers: {"X-API-Key": $("key").value}});
+  if (!r.ok) throw new Error(r.status === 401 ? "Enter a valid access key." : "Request failed: " + r.status);
+  return r.json();
+}
+// All server text goes through textContent: device and process names are untrusted.
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+function draw(canvas, rows, field, minutes) {
+  const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * ratio; canvas.height = h * ratio;
+  const c = canvas.getContext("2d"); c.scale(ratio, ratio);
+  const end = Date.now(), start = end - minutes * 60000, y = v => h - 4 - v / 100 * (h - 14);
+  c.font = "11px system-ui"; c.fillStyle = "#66706a"; c.strokeStyle = "#e4e9e6";
+  for (const v of [0, 50, 100]) { c.beginPath(); c.moveTo(24, y(v)); c.lineTo(w, y(v)); c.stroke(); c.fillText(v, 0, y(v) + 4); }
+  c.strokeStyle = "#1f6e56"; c.lineWidth = 1.6; c.beginPath();
+  let pen = false;
+  for (const r of rows) {
+    if (r[field] === null) { pen = false; continue; }
+    const x = 24 + (Date.parse(r.ts) - start) / (end - start) * (w - 24);
+    pen ? c.lineTo(x, y(r[field])) : c.moveTo(x, y(r[field]));
+    pen = true;
+  }
+  c.stroke();
+}
+function incidentCard(i) {
+  const card = el("div", undefined, "card" + (i.resolved_at ? "" : " open"));
+  card.style.marginBottom = "8px";
+  card.append(el("h2", i.kind.replaceAll("_", " ") + (i.resolved_at ? " (resolved)" : " (open)")),
+              el("div", i.detail), el("div", new Date(i.opened_at).toLocaleString(), "muted"));
+  if (i.report) {
+    card.append(el("p", i.report.cause + " Confidence: " + i.report.confidence + ". Source: " +
+                        (i.report.source === "llm" ? "AI investigator" : "rules") + "."));
+    const list = el("ul"); i.report.evidence.forEach(e => list.append(el("li", e)));
+    card.append(list, el("div", "Next step: " + i.report.next_step));
+  }
+  const b = el("button", "Investigate again");
+  b.onclick = async () => {
+    try { await api(`/v1/incidents/${i.id}/investigate`, {method: "POST"}); $("status").textContent = "Investigation queued."; }
+    catch (e) { $("status").textContent = "Investigating needs the admin key. " + e.message; }
+  };
+  card.append(b);
+  return card;
+}
+async function refresh() {
+  try {
+    const devices = await api("/v1/devices"), chosen = $("device").value;
+    $("device").replaceChildren(...devices.map(d => {
+      const o = el("option", d.name + (+d.open_incidents ? ` (${d.open_incidents} open)` : "")); o.value = d.id; return o; }));
+    if (chosen) $("device").value = chosen;
+    const id = $("device").value, minutes = +$("range").value;
+    if (!id) { $("status").textContent = "No devices yet."; return; }
+    const [rows, incidents] = await Promise.all([api(`/v1/devices/${id}/metrics?minutes=${minutes}`), api(`/v1/incidents?device_id=${id}`)]);
+    if (!$("charts").children.length) for (const [field, title] of Object.entries(METRICS)) {
+      const card = el("div", undefined, "card"), canvas = el("canvas");
+      canvas.id = field; card.append(el("h2", title), canvas); $("charts").append(card);
+    }
+    Object.keys(METRICS).forEach(f => draw($(f), rows, f, minutes));
+    $("incidents").replaceChildren(...(incidents.length ? incidents.map(incidentCard) : [el("p", "No incidents.", "muted")]));
+    $("status").textContent = "";
+  } catch (e) { $("status").textContent = e.message; }
+}
+refresh(); setInterval(refresh, 5000);
+</script>
+</body>
+</html>
