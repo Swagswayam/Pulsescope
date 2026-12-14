@@ -1,0 +1,42 @@
+x-app: &app
+  build: ..
+  restart: unless-stopped
+  environment:
+    DATABASE_URL: postgresql://pulse:${DB_PASSWORD:?set DB_PASSWORD}@db:5432/pulse
+    REDIS_URL: redis://redis:6379/0
+    ADMIN_KEY: ${ADMIN_KEY:?set ADMIN_KEY}
+    VIEWER_KEY: ${VIEWER_KEY:?set VIEWER_KEY}
+    PUBLIC_READ: ${PUBLIC_READ:-0}
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  depends_on:
+    db: {condition: service_healthy}
+    redis: {condition: service_healthy}
+
+services:
+  db:
+    image: timescale/timescaledb:latest-pg16
+    restart: unless-stopped
+    environment: {POSTGRES_USER: pulse, POSTGRES_PASSWORD: "${DB_PASSWORD}", POSTGRES_DB: pulse}
+    volumes: [dbdata:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "pulse"], interval: 5s, retries: 20}
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]  # queued batches survive a restart
+    volumes: [redisdata:/data]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 20}
+  api: *app
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+  investigator:
+    <<: *app
+    command: ["python", "-m", "app.investigator"]
+  caddy:  # HTTPS with an automatic certificate when DOMAIN is a real hostname
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "${DOMAIN:-localhost}", "--to", "api:8000"]
+    ports: ["80:80", "443:443"]
+    volumes: [caddydata:/data]
+
+volumes: {dbdata: {}, redisdata: {}, caddydata: {}}
