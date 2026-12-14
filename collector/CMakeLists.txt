@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.16)
+project(pulsescope_collector CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(WIN32)
+  add_executable(collector main.cpp platform_windows.cpp)
+  target_link_libraries(collector PRIVATE winhttp psapi)
+else()
+  find_package(CURL REQUIRED)
+  add_executable(collector main.cpp platform_linux.cpp)
+  target_link_libraries(collector PRIVATE CURL::libcurl)
+endif()
